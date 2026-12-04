@@ -25,9 +25,6 @@ pub enum Error {
     #[snafu(display("{}", source))]
     Db { source: db::Error },
 
-    #[snafu(display("{} - {}", msg, source))]
-    PasswordPrompt { msg: String, source: std::io::Error },
-
     #[snafu(display("{}", msg))]
     Validation { msg: String },
 
@@ -87,15 +84,6 @@ pub enum Error {
 
     #[snafu(display("Requires authentication"))]
     RequiresAuth,
-
-    #[snafu(display("{}", msg))]
-    HashPassword { msg: String },
-
-    #[snafu(display("{}", msg))]
-    VerifyPasswordHash { msg: String },
-
-    #[snafu(display("Invalid username or password"))]
-    InvalidPassword,
 
     #[snafu(display("Inactive user"))]
     InactiveUser,
@@ -177,7 +165,6 @@ impl From<&Error> for StatusCode {
             Error::NoAuthToken => StatusCode::UNAUTHORIZED,
             Error::InvalidClient => StatusCode::UNAUTHORIZED,
             Error::RequiresAuth => StatusCode::UNAUTHORIZED,
-            Error::InvalidPassword => StatusCode::UNAUTHORIZED,
             Error::InactiveUser => StatusCode::UNAUTHORIZED,
             Error::Oauth { .. } => StatusCode::UNAUTHORIZED,
             Error::UploadToken => StatusCode::BAD_REQUEST,

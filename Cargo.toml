@@ -1,11 +1,10 @@
 [workspace]
 resolver = "2"
 
-members = [ "api", "cipher", "db", "keygen", "memo", "password", "storage", "website", "yaas" ]
+members = [ "api", "cipher", "db", "keygen", "memo", "storage", "website", "yaas" ]
 
 [workspace.dependencies]
 askama = { version = "0.16.1" }
-argon2 = { version = "0.5.3", features = ["std"] }
 aws-sdk-s3 = "1.138.0"
 aws-config = { version = "1.9.0", features = ["behavior-version-latest"] }
 axum = { version = "0.8.9", features = ["macros", "multipart"] }

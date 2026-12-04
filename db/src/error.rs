@@ -65,9 +65,6 @@ pub enum Error {
     #[snafu(display("Maximum number of files reached: 1000"))]
     MaxFilesReached,
 
-    #[snafu(display("{}", source))]
-    HashPassword { source: password::Error },
-
     #[snafu(display("{}", msg))]
     Whatever { msg: String },
 }

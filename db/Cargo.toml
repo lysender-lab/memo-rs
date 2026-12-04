@@ -14,5 +14,4 @@ tokio.workspace = true
 turso.workspace = true
 validator.workspace = true
 memo = { path = "../memo" }
-password = { path = "../password" }
 yaas = { path = "../yaas" }
