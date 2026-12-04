@@ -1,4 +1,3 @@
-use axum::extract::FromRef;
 use moka::sync::Cache;
 use reqwest::{Client, ClientBuilder};
 use snafu::ResultExt;
@@ -16,7 +15,7 @@ use yaas::actor::Actor;
 
 use db::{DbMapper, create_db_mapper};
 
-#[derive(Clone, FromRef)]
+#[derive(Clone)]
 pub struct AppState {
     pub config: Config,
     pub client: Client,

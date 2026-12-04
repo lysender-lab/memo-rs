@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::FromRef;
 use moka::sync::Cache;
 use reqwest::{Client, ClientBuilder};
 use tokio::net::TcpListener;
@@ -18,7 +17,7 @@ use memo::dir::DirDto;
 use memo::file::FileDto;
 use yaas::actor::Actor;
 
-#[derive(Clone, FromRef)]
+#[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
     pub client: Client,
