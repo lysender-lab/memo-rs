@@ -922,22 +922,50 @@ mod tests {
     }
 
     #[test]
+    fn tiff_can_be_written_and_read() {
+        let upload_dir = std::env::temp_dir().join(generate_prefixed_id(IdPrefix::File));
+        std::fs::create_dir_all(&upload_dir).unwrap();
+        let path = upload_dir.join("source.tiff");
+        let image = image::RgbImage::from_pixel(20, 10, image::Rgb([20, 40, 60]));
+
+        image.save(&path).unwrap();
+        assert_eq!(read_image(&path).unwrap().into_rgb8(), image);
+
+        std::fs::remove_dir_all(upload_dir).unwrap();
+    }
+
+    #[test]
     fn webp_and_avif_versions_are_jpeg_and_preserve_original() {
-        for (extension, content_type, format) in [
-            ("webp", "image/webp", image::ImageFormat::WebP),
-            ("avif", "image/avif", image::ImageFormat::Avif),
-        ] {
-            for (width, height) in [(20, 10), (2100, 100)] {
+        // The fixtures are fully transparent so the same white-background assertion
+        // covers both codecs without requiring an AVIF encoder in the API build.
+        let cases: [(u32, u32, &[u8]); 2] = [
+            (
+                20,
+                10,
+                include_bytes!("../tests/fixtures/transparent-20x10.avif"),
+            ),
+            (
+                2100,
+                100,
+                include_bytes!("../tests/fixtures/transparent-2100x100.avif"),
+            ),
+        ];
+        for (width, height, avif) in cases {
+            for (extension, content_type, fixture) in [
+                ("webp", "image/webp", None),
+                ("avif", "image/avif", Some(avif)),
+            ] {
                 let upload_dir = std::env::temp_dir().join(generate_prefixed_id(IdPrefix::File));
                 std::fs::create_dir_all(&upload_dir).unwrap();
                 let filename = format!("source.{extension}");
                 let path = upload_dir.join(&filename);
-                let image = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-                    width,
-                    height,
-                    image::Rgba([0, 0, 0, 0]),
-                ));
-                image.save_with_format(&path, format).unwrap();
+                if let Some(bytes) = fixture {
+                    std::fs::write(&path, bytes).unwrap();
+                } else {
+                    let image =
+                        image::RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 0]));
+                    image.save(&path).unwrap();
+                }
                 let original = std::fs::read(&path).unwrap();
                 let data = DownloadedFile {
                     upload_dir: upload_dir.clone(),
