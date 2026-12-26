@@ -2,5 +2,5 @@
 
 infisical run \
 	--projectId=xxx \
-	--env=dev \
+	--env=prod \
 	-- docker compose up -d
