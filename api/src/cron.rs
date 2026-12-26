@@ -14,6 +14,7 @@ pub async fn start(state: AppState) -> Result<JobScheduler> {
     let scheduler = JobScheduler::new().await.context(CronSnafu)?;
     let job_cleanup_state = state.clone();
     let file_cleanup_state = state.clone();
+    let upload_cleanup_state = state;
 
     // Cleanup finished jobs
     let cleanup_queue_job = Job::new_repeated_async(CLEANUP_INTERVAL, move |_id, _scheduler| {
@@ -29,8 +30,34 @@ pub async fn start(state: AppState) -> Result<JobScheduler> {
         .context(CronSnafu)?;
     scheduler.add(cleanup_file_job).await.context(CronSnafu)?;
 
+    let cleanup_upload_job =
+        Job::new_repeated_async(Duration::from_secs(60 * 60), move |_id, _scheduler| {
+            Box::pin(cleanup_uploads_handler(upload_cleanup_state.clone()))
+        })
+        .context(CronSnafu)?;
+    scheduler.add(cleanup_upload_job).await.context(CronSnafu)?;
+
     scheduler.start().await.context(CronSnafu)?;
     Ok(scheduler)
+}
+
+pub(crate) fn upload_cleanup_cutoff(now: i64) -> i64 {
+    now.saturating_sub(4 * 60 * 60)
+}
+
+async fn cleanup_uploads_handler(state: AppState) {
+    let cutoff = upload_cleanup_cutoff(chrono::Utc::now().timestamp());
+    match state.db.uploads.list_stale_ids(cutoff).await {
+        Ok(ids) => {
+            for id in ids {
+                let job = crate::job::cleanup_upload_job(id.clone());
+                if let Err(error) = crate::job::enqueue(&state.db, job).await {
+                    warn!(%error, upload_id = %id, "Unable to enqueue upload cleanup");
+                }
+            }
+        }
+        Err(error) => warn!(%error, "Unable to find stale uploads"),
+    }
 }
 
 fn cleanup_cutoff(now: i64) -> i64 {
@@ -70,6 +97,11 @@ pub async fn shutdown(mut scheduler: JobScheduler) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_cleanup_cutoff_is_four_hours_before_now() {
+        assert_eq!(upload_cleanup_cutoff(1_000_000), 985_600);
+    }
 
     #[test]
     fn cleanup_cutoff_is_seven_days_before_now() {

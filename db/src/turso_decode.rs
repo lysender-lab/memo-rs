@@ -9,6 +9,12 @@ pub trait FromTursoRow: Sized {
     fn from_row(row: &Row) -> Result<Self>;
 }
 
+impl FromTursoRow for String {
+    fn from_row(row: &Row) -> Result<Self> {
+        row_text(row, 0)
+    }
+}
+
 pub struct RowCountDto {
     pub total_count: i64,
 }

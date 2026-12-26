@@ -69,6 +69,12 @@ impl ProviderClient {
         }
     }
 
+    pub async fn delete_upload(&self, bucket: &str, key: &str) -> Result<()> {
+        match self {
+            Self::Aws(provider) => provider.delete_object_by_path(bucket, key).await,
+        }
+    }
+
     pub async fn delete(&self, dir: &DirMeta, file: &FileDto) -> Result<()> {
         match self {
             Self::Aws(provider) => provider.delete(dir, file).await,

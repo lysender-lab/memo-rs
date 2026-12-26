@@ -7,7 +7,7 @@ use crate::Result;
 use crate::db_pool::DbPool;
 use crate::error::{DbPrepareSnafu, DbStatementSnafu, ValidationSnafu};
 use crate::retry::{WRITE_ATTEMPTS, retry_contention};
-use crate::turso_decode::{FromTursoRow, collect_row, row_integer, row_text};
+use crate::turso_decode::{FromTursoRow, collect_row, collect_rows, row_integer, row_text};
 use crate::turso_params::{integer_param, text_param};
 use memo::file::{UploadDto, UploadStatus};
 
@@ -62,6 +62,59 @@ impl UploadRepo {
         "#;
         let mut stmt = conn.prepare(sql).await.context(DbPrepareSnafu)?;
         collect_row(stmt.query_row(vec![text_param(":id", id.to_owned())]).await)
+    }
+
+    pub async fn list_stale_ids(&self, cutoff: i64) -> Result<Vec<String>> {
+        let conn = self.db_pool.acquire().await?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM uploads WHERE status IN ('pending', 'cleaning') \
+                 AND created_at <= :cutoff",
+            )
+            .await
+            .context(DbPrepareSnafu)?;
+        let mut rows = stmt
+            .query(vec![integer_param(":cutoff", cutoff)])
+            .await
+            .context(DbStatementSnafu)?;
+        collect_rows(&mut rows).await
+    }
+
+    /// Claim or resume cleanup and return only the key that is safe to delete.
+    pub async fn claim_cleanup(&self, id: &str, cutoff: i64) -> Result<Option<String>> {
+        retry_contention(WRITE_ATTEMPTS, || async {
+            let conn = self.db_pool.acquire().await?;
+            let mut stmt = conn
+                .prepare(
+                    "UPDATE uploads SET status = 'cleaning' WHERE id = :id \
+                     AND status IN ('pending', 'cleaning') AND created_at <= :cutoff \
+                     RETURNING storage_key",
+                )
+                .await
+                .context(DbPrepareSnafu)?;
+            collect_row(
+                stmt.query_row(vec![
+                    text_param(":id", id.to_owned()),
+                    integer_param(":cutoff", cutoff),
+                ])
+                .await,
+            )
+        })
+        .await
+    }
+
+    pub async fn delete_cleaning(&self, id: &str) -> Result<()> {
+        retry_contention(WRITE_ATTEMPTS, || async {
+            let conn = self.db_pool.acquire().await?;
+            conn.execute(
+                "DELETE FROM uploads WHERE id = :id AND status = 'cleaning'",
+                vec![text_param(":id", id.to_owned())],
+            )
+            .await
+            .context(DbStatementSnafu)?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn reserve(&self, upload: &UploadDto) -> Result<()> {
@@ -157,6 +210,32 @@ mod tests {
             created_at: 100,
             expires_at: 3700,
         }
+    }
+
+    #[tokio::test]
+    async fn cleanup_checks_age_and_resumes_interrupted_deletions() -> Result<()> {
+        let ctx = TestCtx::new("upload_cleanup").await?;
+        let repo = &ctx.db.uploads;
+        let upload = pending_upload();
+        let id = &upload.id;
+        let cutoff = upload.created_at;
+        repo.reserve(&upload).await?;
+        repo.delete_cleaning(id).await?;
+        assert!(repo.list_stale_ids(cutoff - 1).await?.is_empty());
+        assert!(repo.claim_cleanup(id, cutoff - 1).await?.is_none());
+        for _ in 0..2 {
+            assert_eq!(repo.list_stale_ids(cutoff).await?, vec![id.clone()]);
+            assert_eq!(
+                repo.claim_cleanup(id, cutoff).await?,
+                Some(upload.storage_key.clone())
+            );
+            assert_eq!(repo.get(id).await?.unwrap().status, UploadStatus::Cleaning);
+        }
+        repo.delete_cleaning(id).await?;
+        repo.delete_cleaning(id).await?;
+        assert!(repo.claim_cleanup(id, cutoff).await?.is_none());
+        assert!(repo.list_stale_ids(cutoff).await?.is_empty());
+        Ok(())
     }
 
     #[tokio::test]
@@ -282,6 +361,13 @@ mod tests {
         );
         assert_ne!(first?.is_some(), second?.is_some());
         assert!(ctx.db.uploads.get(&upload.id).await?.is_none());
+        assert!(
+            ctx.db
+                .uploads
+                .claim_cleanup(&upload.id, now)
+                .await?
+                .is_none()
+        );
         assert!(ctx.db.files.get(&file.id).await?.is_some());
         assert!(
             ctx.db

@@ -77,7 +77,7 @@ impl AwsStorageProvider {
         }
     }
 
-    async fn delete_object_by_path(&self, bucket_name: &str, path: &str) -> Result<()> {
+    pub(crate) async fn delete_object_by_path(&self, bucket_name: &str, path: &str) -> Result<()> {
         let res = self
             .client
             .delete_object()
