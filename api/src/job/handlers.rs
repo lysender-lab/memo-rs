@@ -11,6 +11,43 @@ pub(super) const LOGGER_JOB_TYPE: &str = "logger_job_handler";
 pub(super) const CREATE_IMAGE_VERSIONS_JOB_TYPE: &str = "create_image_versions";
 pub(super) const DELETE_FILE_JOB_TYPE: &str = "delete_file";
 pub(super) const CLEANUP_FILE_JOB_TYPE: &str = "cleanup_file";
+const CLEANUP_UPLOAD_JOB_TYPE: &str = "cleanup_upload";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CleanupUploadPayload {
+    upload_id: String,
+}
+
+pub fn cleanup_upload_job(upload_id: String) -> NewJobDto {
+    NewJobDto {
+        job_type: CLEANUP_UPLOAD_JOB_TYPE.to_string(),
+        payload: serde_json::to_string(&CleanupUploadPayload { upload_id })
+            .expect("cleanup upload payload must serialize"),
+        max_attempts: 3,
+        available_at: chrono::Utc::now().timestamp(),
+    }
+}
+
+async fn cleanup_upload_job_handler(
+    uploads: &db::upload::UploadRepo,
+    upload_id: &str,
+    delete: impl AsyncFnOnce(&str) -> storage::Result<()>,
+) -> crate::Result<()> {
+    let cutoff = crate::cron::upload_cleanup_cutoff(chrono::Utc::now().timestamp());
+    let Some(key) = uploads
+        .claim_cleanup(upload_id, cutoff)
+        .await
+        .context(crate::error::DbSnafu)?
+    else {
+        return Ok(());
+    };
+    delete(&key).await.context(crate::error::StorageSnafu)?;
+    uploads
+        .delete_cleaning(upload_id)
+        .await
+        .context(crate::error::DbSnafu)
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +224,18 @@ pub(super) async fn dispatch(state: &AppState, job: &JobDto) -> std::result::Res
                 .await
                 .map_err(|error| error.to_string())
         }
+        CLEANUP_UPLOAD_JOB_TYPE => {
+            let payload: CleanupUploadPayload = serde_json::from_str(&job.payload)
+                .map_err(|_| "Invalid cleanup upload job payload".to_string())?;
+            cleanup_upload_job_handler(&state.db.uploads, &payload.upload_id, async |key| {
+                state
+                    .storage_client
+                    .delete_upload(&state.config.cloud.bucket, key)
+                    .await
+            })
+            .await
+            .map_err(|error| error.to_string())
+        }
         _ => Err("Unknown job type".to_string()),
     }
 }
@@ -196,6 +245,69 @@ mod tests {
     use super::*;
     use memo::dir::DirType;
     use memo::file::{FileStatus, FileType};
+
+    #[test]
+    fn upload_cleanup_payload_only_contains_the_reservation_id() {
+        let job = cleanup_upload_job("upload-123".into());
+        let payload: CleanupUploadPayload = serde_json::from_str(&job.payload).unwrap();
+        assert_eq!(job.job_type, "cleanup_upload");
+        assert_eq!(payload.upload_id, "upload-123");
+        assert_eq!(job.max_attempts, 3);
+    }
+
+    #[tokio::test]
+    async fn upload_cleanup_retries_storage_failure_and_skips_completed_jobs() {
+        use memo::file::{UploadDto, UploadStatus};
+
+        let dir = std::env::temp_dir().join(format!("memo-upload-{}", memo::utils::generate_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("uploads.db");
+        let conn = db::db::create_db_pool(&path).await.unwrap();
+        for sql in include_str!("../../../db/db/migrations/memo/15-create-uploads.sql").split(';') {
+            if !sql.trim().is_empty() {
+                conn.execute(sql.trim(), ()).await.unwrap();
+            }
+        }
+        drop(conn);
+        let db = db::create_db_mapper(&path, 2).await.unwrap();
+        let repo = &db.uploads;
+        let upload = UploadDto {
+            id: "upload".into(),
+            org_id: "org".into(),
+            dir_id: "dir".into(),
+            original_filename: "photo.jpg".into(),
+            filename: "stored.jpg".into(),
+            content_type: "image/jpeg".into(),
+            size: 10,
+            storage_key: "org/photos/album/orig/stored.jpg".into(),
+            status: UploadStatus::Pending,
+            created_at: 100,
+            expires_at: 3700,
+        };
+        repo.reserve(&upload).await.unwrap();
+        let result = cleanup_upload_job_handler(repo, &upload.id, async |key| {
+            assert_eq!(key, upload.storage_key);
+            Err(storage::Error::Forbidden {
+                msg: "access denied".into(),
+            })
+        })
+        .await;
+        assert!(matches!(result, Err(crate::Error::Storage { .. })));
+        let saved = repo.get(&upload.id).await.unwrap().unwrap();
+        assert_eq!(saved.status, UploadStatus::Cleaning);
+        cleanup_upload_job_handler(repo, &upload.id, async |key| {
+            assert_eq!(key, upload.storage_key);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(repo.get(&upload.id).await.unwrap().is_none());
+        cleanup_upload_job_handler(repo, &upload.id, async |_| panic!("duplicate deletion"))
+            .await
+            .unwrap();
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn image_job_has_expected_payload_and_defaults() {

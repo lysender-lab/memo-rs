@@ -69,6 +69,10 @@ impl StorageClient {
             .await
     }
 
+    pub async fn delete_upload(&self, bucket: &str, key: &str) -> Result<()> {
+        self.provider.delete_upload(bucket, key).await
+    }
+
     pub async fn delete(&self, dir: &DirMeta, file: &FileDto) -> Result<()> {
         self.provider.delete(dir, file).await
     }

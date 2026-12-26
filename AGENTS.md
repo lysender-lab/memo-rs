@@ -8,7 +8,7 @@
 ## Local setup
 
 - From the root, the service commands are `cargo run -p api` and `cargo run -p website`. Export settings from each service's `.env.example`; neither loads `.env` itself. For current settings, trust the examples and `src/config.rs` over the root README.
-- The API uses embedded Turso at `$DATABASE_DIR/default/memo.db`. Apply numbered SQL migrations from `db/db/migrations/memo/` in order; the API does not migrate on startup. `JOB_WORKERS` defaults to `0`; set it above zero to exercise image processing and queued file deletion.
+- The API uses embedded Turso at `$DATABASE_DIR/default/memo.db`. Apply numbered SQL migrations from `db/db/migrations/memo/` in order; the API does not migrate on startup. `JOB_WORKERS` must be `1` or above to exercise image processing and queued file deletion.
 - Website startup requires `$FRONTEND_DIR/public/assets/bundles/.vite/manifest.json`. Point `FRONTEND_DIR` at `website/frontend` locally; from there run `npm ci` then `npm run build:assets` (CI uses Node 24). Vite clears the ignored `public/assets/bundles/` output. Edit the sources in `public/assets/js/` and `public/assets/css/` imported by `bundles/main.js` and `bundles/main.css`; see `biome.json` in the frontend directory.
 
 ## Verification
