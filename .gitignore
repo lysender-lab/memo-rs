@@ -18,3 +18,4 @@ config-dev.toml
 config-staging.toml
 config-prod.toml
 docker-compose.yml
+docker-start.sh
