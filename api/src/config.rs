@@ -65,6 +65,13 @@ impl Config {
             None => 0,
         };
 
+        ensure!(
+            job_workers >= 1,
+            ConfigSnafu {
+                msg: "Job workers must be be at least 1.".to_string()
+            }
+        );
+
         let config = Config {
             jwt_secret: required_env("JWT_SECRET")?,
             notes_master_key: required_env("NOTES_MASTER_KEY")?,

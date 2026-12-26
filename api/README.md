@@ -78,7 +78,7 @@ with a type, JSON payload, maximum attempts, and availability time. A single
 dispatcher polls for eligible jobs and conditionally claims them before
 passing them to available workers. Workers execute handlers concurrently.
 
-Workers are disabled by default. Set `JOB_WORKERS=2` to allow two concurrent
+Set `JOB_WORKERS=2` to allow two concurrent
 jobs in the API process. The dispatcher recovers expired leases; workers renew
 leases while running and record completion or failure. Failed attempts are
 retried after a delay until the maximum is reached. Jobs may execute more than
@@ -121,13 +121,9 @@ upload succeeded. Retrying finalization with a consumed token is rejected.
 
 ### Abandoned uploads
 
-**Before deployment**, manually remove any legacy reservations that already
-correspond to finalized files. Keep their S3 objects. Cleanup assumes that
-successful finalization has already removed the reservation.
-
 Every hour the scheduler enqueues one `cleanup_upload` job per `pending` or
 `cleaning` reservation created at least four hours ago. This leaves three
-hours after URL expiry. Set `JOB_WORKERS` above zero to process these jobs.
+hours after URL expiry.
 
 The worker atomically checks the reservation's age and marks it `cleaning`,
 which blocks finalization. It deletes the exact stored S3 key from the
