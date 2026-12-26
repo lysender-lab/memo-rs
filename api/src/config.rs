@@ -58,19 +58,13 @@ impl Config {
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(DEFAULT_DB_POOL_SIZE);
 
-        let job_workers = match optional_env("JOB_WORKERS") {
-            Some(value) => value.parse::<usize>().map_err(|_| Error::Config {
-                msg: "JOB_WORKERS must be a non-negative integer.".to_string(),
-            })?,
-            None => 0,
-        };
-
-        ensure!(
-            job_workers >= 1,
-            ConfigSnafu {
-                msg: "Job workers must be be at least 1.".to_string()
-            }
-        );
+        let job_workers = required_env("JOB_WORKERS")?
+            .parse::<usize>()
+            .ok()
+            .filter(|&count| count >= 1)
+            .ok_or_else(|| Error::Config {
+                msg: "JOB_WORKERS must be a positive integer.".to_string(),
+            })?;
 
         let config = Config {
             jwt_secret: required_env("JWT_SECRET")?,
