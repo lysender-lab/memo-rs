@@ -276,18 +276,18 @@ pub async fn add_file_svc(
         .send()
         .await
         .context(HttpClientSnafu {
-            msg: "Unable to prepare upload photo. Try again later.".to_string(),
+            msg: "Unable to prepare upload file. Try again later.".to_string(),
         })?;
 
     if !response.status().is_success() {
-        return Err(handle_response_error(response, "photos", Error::FileNotFound).await);
+        return Err(handle_response_error(response, "files", Error::FileNotFound).await);
     }
 
     let file = response
         .json::<FileDto>()
         .await
         .context(HttpResponseParseSnafu {
-            msg: "Unable to parse photo information.".to_string(),
+            msg: "Unable to parse file information.".to_string(),
         })?;
 
     Ok(file)

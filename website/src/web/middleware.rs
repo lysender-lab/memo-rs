@@ -113,12 +113,6 @@ pub async fn dir_type_middleware(
         });
     };
 
-    if dir_type != DirType::Photos && dir_type != DirType::Documents && dir_type != DirType::Notes {
-        return Err(Error::BadRequest {
-            msg: format!("Unsupported dir type: {}", params.dir_type),
-        });
-    }
-
     // Forward to the next middleware/handler passing the dir_type information
     request.extensions_mut().insert(dir_type);
 
