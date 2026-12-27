@@ -27,7 +27,7 @@ use memo::file::RemoteUploadDto;
 use memo::file::SignedFileUploadDto;
 use memo::file::{
     ALLOWED_IMAGE_TYPES, FileDto, ImgDimension, ImgVersion, ImgVersionDto, MAX_DIMENSION,
-    MAX_PREVIEW_DIMENSION, MAX_THUMB_DIMENSION, ORIGINAL_PATH,
+    MAX_PREVIEW_DIMENSION, MAX_THUMB_DIMENSION, ORIGINAL_PATH, is_allowed_video,
 };
 use memo::file::{FileStatus, FileType, UploadDto, UploadStatus};
 use memo::utils::IdPrefix;
@@ -138,11 +138,37 @@ impl Default for PhotoExif {
     }
 }
 
+fn upload_file_type(dir_type: &DirType, filename: &str, content_type: &str) -> Result<FileType> {
+    let file_type = if ALLOWED_IMAGE_TYPES.contains(&content_type) {
+        FileType::Image
+    } else if is_allowed_video(filename, content_type) {
+        FileType::Video
+    } else {
+        FileType::File
+    };
+    match dir_type {
+        DirType::Videos if file_type != FileType::Video => ValidationSnafu {
+            msg: "Only supported video files are allowed",
+        }
+        .fail(),
+        DirType::Photos if file_type != FileType::Image => ValidationSnafu {
+            msg: "Only photos are allowed",
+        }
+        .fail(),
+        DirType::Notes => ValidationSnafu {
+            msg: "File uploads are not allowed in notes",
+        }
+        .fail(),
+        _ => Ok(file_type),
+    }
+}
+
 pub async fn generate_upload_url_svc(
     state: AppState,
     dir: &DirDto,
     data: &RemoteUploadDto,
 ) -> Result<SignedFileUploadDto> {
+    upload_file_type(&dir.dir_type, &data.filename, &data.content_type)?;
     if data.size < 0 {
         return ValidationSnafu {
             msg: "File size must not be negative",
@@ -267,22 +293,13 @@ pub async fn create_file_svc(
         dir_name: dir.name.clone(),
     };
 
-    let mut file_dto = init_file(dir, data)?;
-
     let cleanup = |data: &DownloadedFile, file: Option<&FileDto>| {
         if let Err(e) = cleanup_temp_uploads(data, file) {
             error!("Cleanup file(s): {}", e);
         }
     };
 
-    if dir_meta.dir_type == DirType::Photos && file_dto.file_type != FileType::Image {
-        cleanup(data, None);
-
-        return ValidationSnafu {
-            msg: "Only photos are allowed".to_string(),
-        }
-        .fail();
-    }
+    let mut file_dto = init_file(dir, data).inspect_err(|_| cleanup(data, None))?;
 
     // Limit the number of files per dir
     let count = state
@@ -441,31 +458,17 @@ pub async fn delete_file_svc(state: AppState, dir_meta: &DirMeta, file: &FileDto
     Ok(())
 }
 
-/// Records a completed upload using reservation metadata.
-pub async fn create_remote_file_svc(
-    state: &AppState,
-    dir: &DirDto,
-    upload: &UploadDto,
-) -> Result<FileDto> {
+fn remote_file(dir_type: &DirType, upload: &UploadDto) -> Result<FileDto> {
     let today = chrono::Utc::now().timestamp();
 
-    let is_image = ALLOWED_IMAGE_TYPES.contains(&upload.content_type.as_str());
-    if dir.dir_type == DirType::Photos && !is_image {
-        return ValidationSnafu {
-            msg: "Only photos are allowed".to_string(),
-        }
-        .fail();
-    }
+    let file_type = upload_file_type(dir_type, &upload.original_filename, &upload.content_type)?;
+    let is_image = file_type == FileType::Image;
 
-    let file = FileDto {
+    Ok(FileDto {
         id: generate_prefixed_id(IdPrefix::File),
         org_id: upload.org_id.clone(),
         dir_id: upload.dir_id.clone(),
-        file_type: if is_image {
-            FileType::Image
-        } else {
-            FileType::File
-        },
+        file_type,
         status: if is_image {
             FileStatus::Processing
         } else {
@@ -480,8 +483,16 @@ pub async fn create_remote_file_svc(
         img_taken_at: None,
         created_at: today,
         updated_at: today,
-    };
+    })
+}
 
+/// Records a completed upload using reservation metadata.
+pub async fn create_remote_file_svc(
+    state: &AppState,
+    dir: &DirDto,
+    upload: &UploadDto,
+) -> Result<FileDto> {
+    let file = remote_file(&dir.dir_type, upload)?;
     // Limit the number of files per dir
     let count = state
         .db
@@ -512,7 +523,9 @@ pub async fn create_remote_file_svc(
         });
     }
 
-    let job = is_image.then(|| crate::job::create_image_versions_job(file.id.clone()));
+    let job = file
+        .is_image()
+        .then(|| crate::job::create_image_versions_job(file.id.clone()));
 
     let file = state
         .db
@@ -573,16 +586,10 @@ fn cleanup_temp_uploads(data: &DownloadedFile, file: Option<&FileDto>) -> Result
 }
 
 fn init_file(dir: &DirDto, data: &DownloadedFile) -> Result<FileDto> {
-    // Current design limits file_type to either File or Image
-    // In the future, there will be a Video and Note
-    let mut file_type = FileType::File;
-
     // Try to get content type from file, fallback to the one from upload metadata
     let content_type = get_content_type(&data.path).unwrap_or(data.content_type.clone());
 
-    if ALLOWED_IMAGE_TYPES.contains(&content_type.as_str()) {
-        file_type = FileType::Image;
-    }
+    let file_type = upload_file_type(&dir.dir_type, &data.name, &content_type)?;
 
     // May be a few second delayed due to image processing
     let today = chrono::Utc::now().timestamp();
@@ -853,6 +860,46 @@ fn parse_exif_info(path: &PathBuf) -> Result<PhotoExif> {
 mod tests {
     use super::*;
     use crate::token::verify_upload_token;
+
+    #[test]
+    fn videos_are_active_originals_in_both_buckets() {
+        let upload = UploadDto {
+            id: "upload".into(),
+            org_id: "org".into(),
+            dir_id: "dir".into(),
+            original_filename: "clip.MOV".into(),
+            filename: "stored-clip.mov".into(),
+            content_type: "video/quicktime".into(),
+            size: 10,
+            storage_key: "key".into(),
+            status: UploadStatus::Pending,
+            created_at: 0,
+            expires_at: 100,
+        };
+        for bucket in [DirType::Videos, DirType::Documents] {
+            let file = remote_file(&bucket, &upload).unwrap();
+            assert_eq!(file.file_type, FileType::Video);
+            assert_eq!(file.status, FileStatus::Active);
+            assert!(!file.is_image());
+            assert!(file.img_versions.is_none());
+        }
+        assert!(remote_file(&DirType::Photos, &upload).is_err());
+        assert!(remote_file(&DirType::Notes, &upload).is_err());
+    }
+
+    #[test]
+    fn video_albums_reject_regular_documents_and_images() {
+        for (name, mime, expected) in [
+            ("doc.pdf", "application/pdf", FileType::File),
+            ("photo.jpg", "image/jpeg", FileType::Image),
+        ] {
+            assert!(upload_file_type(&DirType::Videos, name, mime).is_err());
+            assert_eq!(
+                upload_file_type(&DirType::Documents, name, mime).unwrap(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn signed_upload_response_matches_token_reservation_id() {

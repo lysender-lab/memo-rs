@@ -13,7 +13,7 @@
     <span class="panel-icon">
         <i class="fas fa-plus has-text-primary" aria-hidden="true"></i>
     </span>
-    {% if dir_type == DirType::Photos %}
+    {% if dir_type.is_album() %}
     Create new album
     {% else %}
     Create new directory

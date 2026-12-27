@@ -1,4 +1,6 @@
-pub const DOCUMENT_ALLOWED_EXTENSIONS: &[&str] = &[
+use memo::file::video_extensions;
+
+const DOCUMENT_ALLOWED_EXTENSIONS: &[&str] = &[
     ".7z",
     ".aac",
     ".accdb",
@@ -11,7 +13,6 @@ pub const DOCUMENT_ALLOWED_EXTENSIONS: &[&str] = &[
     ".alac",
     ".apk",
     ".arw",
-    ".avi",
     ".avif",
     ".azw",
     ".azw3",
@@ -39,7 +40,6 @@ pub const DOCUMENT_ALLOWED_EXTENSIONS: &[&str] = &[
     ".epub",
     ".eps",
     ".flac",
-    ".flv",
     ".gif",
     ".gz",
     ".heic",
@@ -64,17 +64,11 @@ pub const DOCUMENT_ALLOWED_EXTENSIONS: &[&str] = &[
     ".lz",
     ".lzma",
     ".m4a",
-    ".m4v",
     ".markdown",
     ".md",
     ".mjs",
-    ".mkv",
     ".mobi",
-    ".mov",
     ".mp3",
-    ".mp4",
-    ".mpeg",
-    ".mpg",
     ".mpp",
     ".msg",
     ".nef",
@@ -141,7 +135,6 @@ pub const DOCUMENT_ALLOWED_EXTENSIONS: &[&str] = &[
     ".vsd",
     ".vsdx",
     ".wav",
-    ".webm",
     ".webp",
     ".wma",
     ".woff",
@@ -163,10 +156,11 @@ pub const DOCUMENT_ALLOWED_EXTENSIONS: &[&str] = &[
     ".zip",
 ];
 
-pub fn document_accept_attr() -> String {
-    DOCUMENT_ALLOWED_EXTENSIONS.join(",")
-}
-
 pub fn document_allowed_exts_attr() -> String {
-    DOCUMENT_ALLOWED_EXTENSIONS.join(",")
+    DOCUMENT_ALLOWED_EXTENSIONS
+        .iter()
+        .copied()
+        .chain(video_extensions())
+        .collect::<Vec<_>>()
+        .join(",")
 }

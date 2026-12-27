@@ -25,8 +25,8 @@ use super::dirs::{
     search_dirs_handler,
 };
 use super::files::{
-    confirm_delete_file_handler, document_listing_handler, exec_delete_file_handler,
-    file_actions_handler, photo_listing_handler, upload_page_handler,
+    confirm_delete_file_handler, exec_delete_file_handler, file_actions_handler,
+    file_listing_handler, photo_listing_handler, upload_page_handler,
 };
 use super::middleware::{
     auth_middleware, dir_middleware, file_middleware, note_middleware, pref_middleware,
@@ -119,7 +119,7 @@ fn dir_inner_routes(state: AppState) -> Router<AppState> {
             get(get_delete_dir_handler).post(post_delete_dir_handler),
         )
         .route("/photo_grid", get(photo_listing_handler))
-        .route("/file_table", get(document_listing_handler))
+        .route("/file_table", get(file_listing_handler))
         .route("/note_table", get(note_listing_handler))
         .route(
             "/new_note",

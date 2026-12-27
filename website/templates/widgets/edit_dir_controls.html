@@ -18,6 +18,8 @@
                 </span>
                 {% if dir.dir_type == DirType::Photos %}
                 <span>Add Photos</span>
+                {% else if dir.dir_type == DirType::Videos %}
+                <span>Add Videos</span>
                 {% else %}
                 <span>Add Files</span>
                 {% endif %}
@@ -26,7 +28,7 @@
     </div>
     {% endif %}
 
-    {% if can_edit || can_delete || can_delete_files %}
+    {% if can_edit || can_delete || (can_delete_files && dir.dir_type == DirType::Photos) %}
     <div
         :class="open ? 'dropdown is-right is-active' : 'dropdown is-right'"
         id="btn-dir-menu"
@@ -47,7 +49,7 @@
         </div>
         <div class="dropdown-menu" id="dropdown-menu" role="menu">
             <div class="dropdown-content">
-                {% if can_delete_files %}
+                {% if can_delete_files && dir.dir_type == DirType::Photos %}
                 <a
                     :class="edit_photos ? 'dropdown-item is-active' : 'dropdown-item'"
                     id="menu-edit-photos"
@@ -69,7 +71,7 @@
                     <span class="icon is-small">
                         <i class="fas fa-pen" aria-hidden="true"></i>
                     </span>
-                    Edit Label
+                    {% if dir.dir_type == DirType::Videos %}Edit Album{% else %}Edit Label{% endif %}
                 </a>
                 {% endif %}
 
@@ -83,7 +85,7 @@
                     <span class="icon is-small">
                         <i class="fas fa-times" aria-hidden="true"></i>
                     </span>
-                    {% if dir.dir_type == DirType::Photos %}
+                    {% if dir.dir_type.is_album() %}
                     Delete Album
                     {% else %}
                     Delete Directory 

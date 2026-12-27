@@ -24,10 +24,10 @@ use crate::{
     web::{Action, Resource, enforce_policy},
 };
 use memo::dir::DirDto;
-use memo::file::{FileDto, SignedFileUploadDto};
+use memo::file::{FileDto, SignedFileUploadDto, is_allowed_video, video_extensions};
 use memo::pagination::PaginatedMeta;
 
-use super::document_whitelist::{document_accept_attr, document_allowed_exts_attr};
+use super::document_whitelist::document_allowed_exts_attr;
 use super::handle_error_message;
 
 #[derive(Template)]
@@ -94,8 +94,9 @@ fn format_uploaded_at(ts: i64) -> String {
         .to_string()
 }
 
-fn file_icon_class(name: &str, content_type: &str) -> &'static str {
-    let lower = name.to_lowercase();
+fn file_icon_class(file: &FileDto) -> &'static str {
+    let lower = file.name.to_lowercase();
+    let content_type = file.content_type.as_str();
 
     if content_type == "application/pdf" || lower.ends_with(".pdf") {
         return "fa-file-pdf";
@@ -132,7 +133,7 @@ fn file_icon_class(name: &str, content_type: &str) -> &'static str {
         return "fa-file-audio";
     }
 
-    if content_type.starts_with("video/") {
+    if file.is_video() || content_type.starts_with("video/") {
         return "fa-file-video";
     }
 
@@ -143,7 +144,7 @@ fn file_icon_class(name: &str, content_type: &str) -> &'static str {
     "fa-file"
 }
 
-pub async fn document_listing_handler(
+pub async fn file_listing_handler(
     Extension(ctx): Extension<Ctx>,
     Extension(dir): Extension<DirDto>,
     Query(query): Query<ListFilesParams>,
@@ -179,7 +180,7 @@ pub async fn document_listing_handler(
                     name: file.name.clone(),
                     size_text: format_file_size(file.size),
                     uploaded_at_text: format_uploaded_at(file.created_at),
-                    icon_class: file_icon_class(&file.name, &file.content_type).to_string(),
+                    icon_class: file_icon_class(file).to_string(),
                     url: file.url.clone(),
                 })
                 .collect();
@@ -277,12 +278,12 @@ struct UploadPhotosPageTemplate {
 }
 
 #[derive(Template)]
-#[template(path = "pages/upload_documents.html")]
-struct UploadDocumentsPageTemplate {
+#[template(path = "pages/upload_files.html")]
+struct UploadFilesPageTemplate {
     t: TemplateData,
     dir: DirDto,
     token: String,
-    accept_attr: String,
+    item_label: &'static str,
     allowed_exts_attr: String,
 }
 
@@ -296,7 +297,7 @@ struct UploadedFileTemplate {
 
 impl From<FileDto> for UploadedFileTemplate {
     fn from(file: FileDto) -> Self {
-        let icon_class = file_icon_class(&file.name, &file.content_type).to_string();
+        let icon_class = file_icon_class(&file).to_string();
         Self {
             name: file.name,
             icon_class,
@@ -317,30 +318,44 @@ pub async fn upload_page_handler(
     enforce_policy(actor, Resource::File, Action::Create)?;
 
     let token = create_csrf_token(&dir.id, &config.jwt_secret)?;
-    let mut t = TemplateData::new(&state, actor, &pref);
-
-    let body = if dir.dir_type == DirType::Documents {
-        t.title = format!("Documents - {} - Upload Files", &dir.label);
-        let tpl = UploadDocumentsPageTemplate {
-            t,
-            dir,
-            token,
-            accept_attr: document_accept_attr(),
-            allowed_exts_attr: document_allowed_exts_attr(),
-        };
-
-        tpl.render().context(TemplateSnafu)?
-    } else {
-        t.title = format!("Photos - {} - Upload Photos", &dir.label);
-        let tpl = UploadPhotosPageTemplate { t, dir, token };
-
-        tpl.render().context(TemplateSnafu)?
-    };
-
+    let t = TemplateData::new(&state, actor, &pref);
+    let body = render_upload_page(t, dir, token)?;
     Response::builder()
         .status(200)
         .body(Body::from(body))
         .context(ResponseBuilderSnafu)
+}
+
+fn render_upload_page(mut t: TemplateData, dir: DirDto, token: String) -> Result<String> {
+    let (item_label, allowed_exts_attr) = match dir.dir_type {
+        DirType::Photos => {
+            t.title = format!("Photos - {} - Upload Photos", &dir.label);
+            let tpl = UploadPhotosPageTemplate { t, dir, token };
+            return tpl.render().context(TemplateSnafu);
+        }
+        DirType::Documents => {
+            t.title = format!("Documents - {} - Upload Files", dir.label);
+            ("Files", document_allowed_exts_attr())
+        }
+        DirType::Videos => {
+            t.title = format!("Videos - {} - Upload Videos", dir.label);
+            ("Videos", video_extensions().collect::<Vec<_>>().join(","))
+        }
+        DirType::Notes => {
+            return Err(Error::Validation {
+                msg: "File uploads are not allowed in notes".into(),
+            });
+        }
+    };
+    UploadFilesPageTemplate {
+        t,
+        dir,
+        token,
+        item_label,
+        allowed_exts_attr,
+    }
+    .render()
+    .context(TemplateSnafu)
 }
 
 pub async fn generate_upload_url_handler(
@@ -352,6 +367,13 @@ pub async fn generate_upload_url_handler(
     let actor = ctx.actor();
     enforce_policy(actor, Resource::File, Action::Create)?;
 
+    if dir.dir_type == DirType::Videos
+        && !is_allowed_video(&payload.filename, &payload.content_type)
+    {
+        return Err(Error::Validation {
+            msg: "Only supported video files are allowed".into(),
+        });
+    }
     let auth_token = ctx.token().expect("token is required");
     let dto = prepare_upload_svc(&state, auth_token, &dir.dir_type, &dir.id, payload.0).await?;
 
@@ -410,6 +432,60 @@ mod upload_result_tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn video_form_limits_selection_to_video_extensions() {
+        let t = TemplateData {
+            theme: "light".into(),
+            title: String::new(),
+            assets: crate::config::AssetManifest {
+                main_js: String::new(),
+                main_css: String::new(),
+            },
+            styles: Vec::new(),
+            scripts: Vec::new(),
+            async_scripts: Vec::new(),
+            script_vars: Vec::new(),
+            ga_tag_id: None,
+            actor: None,
+        };
+        let mut dir = DirDto {
+            id: "album".into(),
+            org_id: "org".into(),
+            dir_type: DirType::Videos,
+            name: "trip".into(),
+            label: "Trip".into(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let html = render_upload_page(t.clone(), dir.clone(), "token".into()).unwrap();
+        let extensions = video_extensions().collect::<Vec<_>>().join(",");
+        assert!(html.contains("Upload Videos"));
+        assert!(html.contains("/videos/album/upload-url"));
+        assert!(html.contains(&format!("accept=\"{extensions}\"")));
+        assert!(html.contains(&format!("data-allowed-exts=\"{extensions}\"")));
+        assert!(!html.contains(".pdf"));
+
+        dir.dir_type = DirType::Documents;
+        let html = render_upload_page(t, dir, "token".into()).unwrap();
+        assert!(html.contains("Upload Documents"));
+        assert!(html.contains(".pdf"));
+        assert!(video_extensions().all(|ext| html.contains(ext)));
+    }
+
+    #[test]
+    fn video_result_preserves_icon_and_original_link_for_generic_mime() {
+        let mut video = file(
+            FileType::Video,
+            FileStatus::Active,
+            Some("https://example.com/clip".into()),
+        );
+        video.name = "clip.mkv".into();
+        video.content_type = "application/octet-stream".into();
+        let html = UploadedFileTemplate::from(video).render().unwrap();
+        assert!(html.contains("fa-file-video"));
+        assert!(html.contains("https://example.com/clip"));
     }
 
     #[test]

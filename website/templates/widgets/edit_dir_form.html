@@ -9,7 +9,7 @@
             <div class="card">
                 <div class="card-content">
                     <h1 class="title is-4 has-text-weight-bold">
-                        {% if dir.dir_type == DirType::Photos %}
+                        {% if dir.dir_type.is_album() %}
                         Album
                         {% else %}
                         Directory

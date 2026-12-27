@@ -57,7 +57,7 @@
         </div>
         {% endif %}
 
-        {% if dir.dir_type == DirType::Documents %}
+        {% if dir.dir_type == DirType::Documents || dir.dir_type == DirType::Videos %}
         <div class="box mt-4">
             <div class="documents-toolbar mb-4">
                 <div class="field has-addons documents-search">

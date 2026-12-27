@@ -9,7 +9,7 @@
                 <li><a href="/{{ dir_type }}">{{ dir_type | titlecase }}</a></li>
                 <li class="is-active">
                     <a href="/{{ dir_type }}/new_dir" aria-current="page">
-                        {% if dir_type == DirType::Photos %}
+                        {% if dir_type.is_album() %}
                         New Album
                         {% else %}
                         New Directory
@@ -20,7 +20,7 @@
         </nav>
 
         <h1 class="title">
-            {% if dir_type == DirType::Photos %}
+            {% if dir_type.is_album() %}
             Create new album
             {% else %}
             Create new directory

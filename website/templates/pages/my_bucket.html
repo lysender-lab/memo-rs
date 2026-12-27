@@ -17,7 +17,7 @@
         <div class="albums-container">
             <nav class="albums panel is-dark">
                 <p class="panel-heading">
-                    {% if dir_type == DirType::Photos %}
+                    {% if dir_type.is_album() %}
                     Albums
                     {% else %}
                     Directories
@@ -28,7 +28,7 @@
                         <input
                             class="input"
                             type="search"
-                            placeholder="Search"
+                            placeholder="{% if dir_type.is_album() %}Search albums{% else %}Search{% endif %}"
                             name="keyword"
                             hx-get="/{{ dir_type }}/search_dirs"
                             hx-trigger="input changed delay:500ms, search"

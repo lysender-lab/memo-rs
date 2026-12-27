@@ -88,8 +88,10 @@ function appendValidationWarning(errorsContainer, rejected) {
 
   const preview = rejected.slice(0, 5).join(', ');
   const suffix = rejected.length > 5 ? '...' : '';
-  const msg = `<p class="has-text-danger">Skipped unsupported files: ${preview}${suffix}</p>`;
-  errorsContainer.appendChild(createDomElement(msg));
+  const msg = document.createElement('p');
+  msg.className = 'has-text-danger';
+  msg.textContent = `Skipped unsupported files: ${preview}${suffix}`;
+  errorsContainer.appendChild(msg);
 }
 
 function chunkArray(items, chunkSize) {
@@ -277,9 +279,9 @@ async function uploadFiles() {
         updateOverallProgress();
 
         let errorMessage =
-          '<p class="has-text-danger">Failed to upload photo</div>';
+          '<p class="has-text-danger">Failed to upload file</p>';
 
-        if (err.response.data) {
+        if (err.response?.data) {
           if (typeof err.response.data === 'string') {
             errorMessage = err.response.data;
           } else if (

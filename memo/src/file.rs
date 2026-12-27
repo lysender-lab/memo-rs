@@ -12,6 +12,42 @@ pub const ALLOWED_IMAGE_TYPES: [&str; 6] = [
     "image/avif",
 ];
 
+// Browser-provided metadata only; this does not inspect the uploaded bytes.
+const VIDEO_FORMATS: &[(&str, &[&str])] = &[
+    (".mp4", &["video/mp4", "video/x-m4v"]),
+    (".mov", &["video/quicktime", "video/mov"]),
+    (".m4v", &["video/x-m4v", "video/mp4"]),
+    (".avi", &["video/x-msvideo", "video/avi", "video/msvideo"]),
+    (".mkv", &["video/x-matroska", "video/matroska"]),
+    (".webm", &["video/webm"]),
+    (".mpeg", &["video/mpeg"]),
+    (".mpg", &["video/mpeg"]),
+    (".3gp", &["video/3gpp", "video/3gp"]),
+    (".3g2", &["video/3gpp2", "video/3g2"]),
+    (".wmv", &["video/x-ms-wmv"]),
+    (".flv", &["video/x-flv", "video/flv"]),
+    (".m2ts", &["video/mp2t", "video/vnd.dlna.mpeg-tts"]),
+    (".mts", &["video/mp2t", "video/vnd.dlna.mpeg-tts"]),
+];
+
+pub fn video_extensions() -> impl Iterator<Item = &'static str> {
+    VIDEO_FORMATS.iter().map(|&(extension, _)| extension)
+}
+
+pub fn is_allowed_video(filename: &str, content_type: &str) -> bool {
+    let Some((stem, extension)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && VIDEO_FORMATS.iter().any(|(suffix, types)| {
+            suffix[1..].eq_ignore_ascii_case(extension)
+                && (content_type.eq_ignore_ascii_case("application/octet-stream")
+                    || types
+                        .iter()
+                        .any(|mime| mime.eq_ignore_ascii_case(content_type)))
+        })
+}
+
 /// Maximum image dimension before creating a preview version
 pub const MAX_DIMENSION: u32 = 1000;
 pub const MAX_PREVIEW_DIMENSION: u32 = 2000;
@@ -85,6 +121,37 @@ impl core::fmt::Display for FileStatus {
             Self::Cleaning => "cleaning",
             Self::Inactive => "inactive",
         })
+    }
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_video_aliases_and_unknown_browser_types() {
+        assert!(is_allowed_video("IMG_1234.MOV", "video/quicktime"));
+        assert!(is_allowed_video("clip.m4v", "video/mp4"));
+        for extension in video_extensions() {
+            assert!(is_allowed_video(
+                &format!("trip.2026{extension}"),
+                "application/octet-stream"
+            ));
+        }
+    }
+
+    #[test]
+    fn requires_matching_video_metadata() {
+        for (name, mime) in [
+            ("movie.mp4.exe", "video/mp4"),
+            ("photo.jpg", "image/jpeg"),
+            ("movie.mp4", "image/jpeg"),
+            ("movie.mp4", "video/webm"),
+            ("movie", "video/mp4"),
+            (".mp4", "video/mp4"),
+        ] {
+            assert!(!is_allowed_video(name, mime));
+        }
     }
 }
 

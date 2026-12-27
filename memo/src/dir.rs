@@ -8,6 +8,12 @@ pub enum DirType {
     Notes,
 }
 
+impl DirType {
+    pub fn is_album(&self) -> bool {
+        matches!(self, Self::Photos | Self::Videos)
+    }
+}
+
 impl TryFrom<&str> for DirType {
     type Error = String;
 

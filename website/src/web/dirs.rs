@@ -105,9 +105,10 @@ pub async fn new_dir_handler(
     enforce_policy(actor, Resource::Dir, Action::Create)?;
 
     let mut t = TemplateData::new(&state, actor, &pref);
-    t.title = String::from(match dir_type {
-        DirType::Videos => "Create New Album",
-        _ => "Create New Directory",
+    t.title = String::from(if dir_type.is_album() {
+        "Create New Album"
+    } else {
+        "Create New Directory"
     });
 
     let token = create_csrf_token("new_dir", &config.jwt_secret)?;
@@ -514,6 +515,7 @@ mod tests {
     fn directory_forms_and_controls_keep_type_specific_behavior() {
         for (dir_type, heading, add_label) in [
             (DirType::Photos, "Album", "Add Photos"),
+            (DirType::Videos, "Album", "Add Videos"),
             (DirType::Documents, "Directory", "Add Files"),
             (DirType::Notes, "Directory", "Add Note"),
         ] {
@@ -541,6 +543,7 @@ mod tests {
             };
             let html = controls.render().unwrap();
             assert!(html.contains(add_label));
+            assert_eq!(html.contains("Edit Photos"), dir_type == DirType::Photos);
             assert!(html.contains(&format!("hx-get=\"/{dir_type}/dir-id/delete\"")));
             if dir_type != DirType::Notes {
                 assert!(html.contains(&format!("href=\"/{dir_type}/dir-id/upload\"")));
