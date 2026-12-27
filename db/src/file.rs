@@ -279,18 +279,7 @@ impl FileRepo {
     }
 
     pub async fn delete_cleaning(&self, id: &str) -> Result<bool> {
-        retry_contention(WRITE_ATTEMPTS, || self.delete_cleaning_once(id)).await
-    }
-
-    async fn delete_cleaning_once(&self, id: &str) -> Result<bool> {
-        let mut params = new_query_params();
-        params.push(text_param(":id", id.to_owned()));
-        let conn = self.db_pool.acquire().await?;
-        let mut stmt = conn
-            .prepare("DELETE FROM files WHERE id = :id AND status = 'cleaning'")
-            .await
-            .context(DbPrepareSnafu)?;
-        Ok(stmt.execute(params).await.context(DbStatementSnafu)? > 0)
+        retry_contention(WRITE_ATTEMPTS, || self.delete_once(id, true)).await
     }
 
     pub async fn listing_count(&self, dir_id: &str, params: &ListFilesParams) -> Result<i64> {
@@ -1020,23 +1009,45 @@ impl FileRepo {
     }
 
     pub async fn delete(&self, id: &str) -> Result<()> {
-        retry_contention(WRITE_ATTEMPTS, || self.delete_once(id)).await
+        retry_contention(WRITE_ATTEMPTS, || self.delete_once(id, false)).await?;
+        Ok(())
     }
 
-    async fn delete_once(&self, id: &str) -> Result<()> {
-        let query = "DELETE FROM files WHERE id = :id".to_string();
-        let mut q_params = new_query_params();
-        q_params.push(text_param(":id", id.to_owned()));
-
-        let conn = self.db_pool.acquire().await?;
-        let mut stmt = conn.prepare(query).await.context(DbPrepareSnafu)?;
-        stmt.execute(q_params).await.context(DbStatementSnafu)?;
-
-        Ok(())
+    async fn delete_once(&self, id: &str, cleaning_only: bool) -> Result<bool> {
+        let mut conn = self.db_pool.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Concurrent)
+            .await
+            .context(DbTransactionSnafu)?;
+        let result = async {
+            tx.execute(
+                "DELETE FROM video_conversions WHERE file_id = :id",
+                vec![text_param(":id", id.to_owned())],
+            )
+            .await
+            .context(DbStatementSnafu)?;
+            let sql = if cleaning_only {
+                "DELETE FROM files WHERE id = :id AND status = 'cleaning'"
+            } else {
+                "DELETE FROM files WHERE id = :id"
+            };
+            let deleted = tx
+                .execute(sql, vec![text_param(":id", id.to_owned())])
+                .await
+                .context(DbStatementSnafu)?;
+            Ok(deleted > 0)
+        }
+        .await;
+        // A stale cleanup job must leave the conversion intact if the file became active.
+        if matches!(result, Ok(false)) {
+            tx.rollback().await.context(DbTransactionSnafu)?;
+            return result;
+        }
+        finish_transaction(tx, result).await
     }
 }
 
-async fn finish_transaction<T>(mut tx: Transaction<'_>, result: Result<T>) -> Result<T> {
+pub(crate) async fn finish_transaction<T>(mut tx: Transaction<'_>, result: Result<T>) -> Result<T> {
     let result = match result {
         Ok(value) => tx
             .execute("COMMIT", ())
@@ -1205,6 +1216,89 @@ mod tests {
         );
         assert!(ctx.db.files.delete_cleaning(&file.id).await.unwrap());
         assert!(!ctx.db.files.delete_cleaning(&file.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn video_conversion_is_atomic_and_safe_to_retry() {
+        let ctx = TestCtx::new("video-conversion").await.unwrap();
+        let db = &ctx.db;
+        let mut file = note_file();
+        file.file_type = FileType::Video;
+        file.status = FileStatus::Processing;
+        db.files.create(file.clone()).await.unwrap();
+        let conversions = &db.video_conversions;
+        let mut check = NewJobDto {
+            job_type: "check_video".into(),
+            payload: r#"{"video_conversion_id":"con_1"}"#.into(),
+            max_attempts: 0,
+            available_at: 0,
+        };
+        // A rejected job must roll back the conversion too.
+        assert!(
+            conversions
+                .start("con_1", &file.id, "dummy_1", check.clone())
+                .await
+                .is_err()
+        );
+        assert!(conversions.get("con_1").await.unwrap().is_none());
+        check.max_attempts = 3;
+        let start = |id| conversions.start(id, &file.id, "dummy_1", check.clone());
+        assert!(start("con_1").await.unwrap());
+        assert!(!start("con_2").await.unwrap());
+        let lease = Duration::from_secs(30);
+        let job = db.jobs.claim_next(lease).await.unwrap().unwrap();
+        assert_eq!(job.payload, check.payload);
+        assert!(db.jobs.claim_next(lease).await.unwrap().is_none());
+
+        let conversion = conversions.get("con_1").await.unwrap().unwrap();
+        assert_eq!(conversion.external_job_id.as_deref(), Some("dummy_1"));
+        assert!(conversion.started_at.is_some());
+        assert!(conversion.completed_at.is_none());
+        assert!(conversions.complete(&conversion).await.unwrap());
+        assert!(!conversions.complete(&conversion).await.unwrap());
+        assert!(!db.files.delete_cleaning(&file.id).await.unwrap());
+        let saved = conversions.get("con_1").await.unwrap().unwrap();
+        assert!(saved.completed_at.is_some());
+        assert_eq!(saved.completed_at, Some(saved.updated_at));
+        let active = db.files.get(&file.id).await.unwrap().unwrap();
+        assert_eq!(active.status, FileStatus::Active);
+        db.files.delete(&file.id).await.unwrap();
+        assert!(conversions.get("con_1").await.unwrap().is_none());
+        assert!(!start("con_3").await.unwrap());
+        assert!(!conversions.complete(&conversion).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn cleanup_prevents_video_activation_and_removes_conversion() {
+        let ctx = TestCtx::new("video-cleanup").await.unwrap();
+        let db = &ctx.db;
+        let mut file = note_file();
+        file.file_type = FileType::Video;
+        file.status = FileStatus::Processing;
+        db.files.create(file.clone()).await.unwrap();
+        let check = NewJobDto {
+            job_type: "check_video".into(),
+            payload: r#"{"video_conversion_id":"con_1"}"#.into(),
+            max_attempts: 3,
+            available_at: 0,
+        };
+        let conversions = &db.video_conversions;
+        assert!(
+            conversions
+                .start("con_1", &file.id, "dummy_1", check)
+                .await
+                .unwrap()
+        );
+        let conversion = conversions.get("con_1").await.unwrap().unwrap();
+        assert!(
+            db.files
+                .claim_processing_cleanup(&file.id, file.created_at)
+                .await
+                .unwrap()
+        );
+        assert!(!conversions.complete(&conversion).await.unwrap());
+        assert!(db.files.delete_cleaning(&file.id).await.unwrap());
+        assert!(conversions.get("con_1").await.unwrap().is_none());
     }
 
     #[tokio::test]

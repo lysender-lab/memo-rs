@@ -475,6 +475,17 @@ mod upload_result_tests {
     }
 
     #[test]
+    fn processing_video_has_no_download_link() {
+        let mut video = file(FileType::Video, FileStatus::Processing, None);
+        video.name = "clip.mp4".into();
+        video.content_type = "video/mp4".into();
+        let html = UploadedFileTemplate::from(video).render().unwrap();
+        assert!(html.contains("fa-file-video"));
+        assert!(html.contains("file-link-disabled"));
+        assert!(!html.contains("href="));
+    }
+
+    #[test]
     fn video_result_preserves_icon_and_original_link_for_generic_mime() {
         let mut video = file(
             FileType::Video,

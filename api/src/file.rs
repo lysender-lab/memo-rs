@@ -462,14 +462,14 @@ fn remote_file(dir_type: &DirType, upload: &UploadDto) -> Result<FileDto> {
     let today = chrono::Utc::now().timestamp();
 
     let file_type = upload_file_type(dir_type, &upload.original_filename, &upload.content_type)?;
-    let is_image = file_type == FileType::Image;
+    let needs_processing = matches!(file_type, FileType::Image | FileType::Video);
 
     Ok(FileDto {
         id: generate_prefixed_id(IdPrefix::File),
         org_id: upload.org_id.clone(),
         dir_id: upload.dir_id.clone(),
         file_type,
-        status: if is_image {
+        status: if needs_processing {
             FileStatus::Processing
         } else {
             FileStatus::Active
@@ -484,6 +484,14 @@ fn remote_file(dir_type: &DirType, upload: &UploadDto) -> Result<FileDto> {
         created_at: today,
         updated_at: today,
     })
+}
+
+fn processing_job(file: &FileDto) -> Option<memo::job::NewJobDto> {
+    match file.file_type {
+        FileType::Image => Some(crate::job::create_image_versions_job(file.id.clone())),
+        FileType::Video => Some(crate::job::process_video_job(file.id.clone())),
+        FileType::File | FileType::Note => None,
+    }
 }
 
 /// Records a completed upload using reservation metadata.
@@ -523,9 +531,7 @@ pub async fn create_remote_file_svc(
         });
     }
 
-    let job = file
-        .is_image()
-        .then(|| crate::job::create_image_versions_job(file.id.clone()));
+    let job = processing_job(&file);
 
     let file = state
         .db
@@ -862,7 +868,7 @@ mod tests {
     use crate::token::verify_upload_token;
 
     #[test]
-    fn videos_are_active_originals_in_both_buckets() {
+    fn videos_start_processing_in_both_buckets() {
         let upload = UploadDto {
             id: "upload".into(),
             org_id: "org".into(),
@@ -879,7 +885,13 @@ mod tests {
         for bucket in [DirType::Videos, DirType::Documents] {
             let file = remote_file(&bucket, &upload).unwrap();
             assert_eq!(file.file_type, FileType::Video);
-            assert_eq!(file.status, FileStatus::Active);
+            assert_eq!(file.status, FileStatus::Processing);
+            let job = processing_job(&file).unwrap();
+            assert_eq!(job.job_type, "process_video");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&job.payload).unwrap(),
+                serde_json::json!({"file_id": file.id})
+            );
             assert!(!file.is_image());
             assert!(file.img_versions.is_none());
         }

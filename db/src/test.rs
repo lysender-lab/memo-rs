@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../db/migrations/memo/13-files-status.sql"),
     include_str!("../db/migrations/memo/14-files-status-populate.sql"),
     include_str!("../db/migrations/memo/15-create-uploads.sql"),
+    include_str!("../db/migrations/memo/16-create-video-conversions.sql"),
 ];
 
 pub struct TestCtx {

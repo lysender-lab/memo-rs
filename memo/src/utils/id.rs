@@ -22,6 +22,7 @@ pub enum IdPrefix {
     Note,
     Job,
     Upload,
+    Conversion,
     Any,
 }
 
@@ -35,6 +36,7 @@ impl TryFrom<&str> for IdPrefix {
             "not" => Ok(Self::Note),
             "job" => Ok(Self::Job),
             "upl" => Ok(Self::Upload),
+            "con" => Ok(Self::Conversion),
             "any" => Ok(Self::Any),
             _ => Err(format!("Invalid ID Prefix: {value}")),
         }
@@ -49,6 +51,7 @@ impl core::fmt::Display for IdPrefix {
             Self::Note => write!(f, "not"),
             Self::Job => write!(f, "job"),
             Self::Upload => write!(f, "upl"),
+            Self::Conversion => write!(f, "con"),
             Self::Any => write!(f, "any"),
         }
     }
@@ -111,6 +114,13 @@ mod tests {
         assert_eq!(IdPrefix::Upload.to_string(), "upl");
         assert_eq!(IdPrefix::try_from("job"), Ok(IdPrefix::Job));
         assert_eq!(IdPrefix::Any.to_string(), "any");
+    }
+
+    #[test]
+    fn conversion_prefixed_id() {
+        let id = generate_prefixed_id(IdPrefix::Conversion);
+        assert!(id.starts_with("con_"));
+        assert!(valid_prefixed_id(&id));
     }
 
     #[test]

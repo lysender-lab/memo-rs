@@ -8,7 +8,7 @@ use crate::{Result, error::CronSnafu, state::AppState};
 
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const JOB_RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
-const FILE_PROCESSING_TIMEOUT_SECONDS: i64 = 60 * 60;
+const FILE_PROCESSING_TIMEOUT_SECONDS: i64 = 4 * 60 * 60;
 
 pub async fn start(state: AppState) -> Result<JobScheduler> {
     let scheduler = JobScheduler::new().await.context(CronSnafu)?;
@@ -72,10 +72,12 @@ async fn cleanup_finished_jobs_handler(state: AppState) {
     }
 }
 
+pub(crate) fn file_processing_cutoff(now: i64) -> i64 {
+    now.saturating_sub(FILE_PROCESSING_TIMEOUT_SECONDS)
+}
+
 async fn cleanup_file_processing_handler(state: AppState) {
-    let cutoff = chrono::Utc::now()
-        .timestamp()
-        .saturating_sub(FILE_PROCESSING_TIMEOUT_SECONDS);
+    let cutoff = file_processing_cutoff(chrono::Utc::now().timestamp());
     match state.db.files.list_stale_processing_ids(cutoff).await {
         Ok(ids) => {
             for id in ids {
@@ -97,6 +99,11 @@ pub async fn shutdown(mut scheduler: JobScheduler) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_processing_cutoff_is_four_hours_before_now() {
+        assert_eq!(file_processing_cutoff(1_000_000), 985_600);
+    }
 
     #[test]
     fn upload_cleanup_cutoff_is_four_hours_before_now() {

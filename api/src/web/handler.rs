@@ -28,7 +28,7 @@ use db::dir::{ListDirsParams, NewDir, UpdateDir};
 use db::file::ListFilesParams;
 use memo::{
     dir::{DirDto, DirMeta, DirType},
-    file::{FileDto, RemoteUploadDto, SignedRemoteUploadDto, UploadStatus},
+    file::{FileDto, FileStatus, RemoteUploadDto, SignedRemoteUploadDto, UploadStatus},
     note::{CreateNoteDto, NoteContentDto, NoteRevisionDto, UpdateNoteDto},
     pagination::Paginated,
 };
@@ -332,7 +332,7 @@ pub async fn create_file_handler(
     );
 
     let mut file = create_remote_file_svc(&state, &dir, &upload).await?;
-    if !file.is_image() {
+    if file.status == FileStatus::Active {
         file.url = Some(
             state
                 .storage_client

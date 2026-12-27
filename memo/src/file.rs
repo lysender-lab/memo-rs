@@ -176,6 +176,18 @@ mod file_status_tests {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoConversionDto {
+    pub id: String,
+    pub file_id: String,
+    pub external_job_id: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDto {
     pub id: String,
     pub org_id: String,

@@ -5,6 +5,7 @@ use crate::state::AppState;
 use memo::dir::DirMeta;
 use memo::file::{FileDto, FileStatus};
 use memo::job::{JobDto, NewJobDto};
+use memo::utils::{IdPrefix, generate_prefixed_id};
 use snafu::ResultExt;
 
 pub(super) const LOGGER_JOB_TYPE: &str = "logger_job_handler";
@@ -12,6 +13,9 @@ pub(super) const CREATE_IMAGE_VERSIONS_JOB_TYPE: &str = "create_image_versions";
 pub(super) const DELETE_FILE_JOB_TYPE: &str = "delete_file";
 pub(super) const CLEANUP_FILE_JOB_TYPE: &str = "cleanup_file";
 const CLEANUP_UPLOAD_JOB_TYPE: &str = "cleanup_upload";
+const PROCESS_VIDEO_JOB_TYPE: &str = "process_video";
+const CHECK_VIDEO_JOB_TYPE: &str = "check_video";
+const VIDEO_CHECK_DELAY_SECONDS: i64 = 30;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +70,7 @@ pub fn cleanup_file_job(file_id: String) -> NewJobDto {
 }
 
 async fn cleanup_file_job_handler(state: &AppState, file_id: &str) -> crate::Result<()> {
-    let cutoff = chrono::Utc::now().timestamp().saturating_sub(60 * 60);
+    let cutoff = crate::cron::file_processing_cutoff(chrono::Utc::now().timestamp());
     let Some(file) = state
         .db
         .files
@@ -187,6 +191,72 @@ async fn create_image_versions_job_handler(state: &AppState, file_id: &str) -> c
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProcessVideoPayload {
+    file_id: String,
+}
+
+pub fn process_video_job(file_id: String) -> NewJobDto {
+    NewJobDto {
+        job_type: PROCESS_VIDEO_JOB_TYPE.into(),
+        payload: serde_json::to_string(&ProcessVideoPayload { file_id })
+            .expect("process video payload must serialize"),
+        max_attempts: 3,
+        available_at: chrono::Utc::now().timestamp(),
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckVideoPayload {
+    video_conversion_id: String,
+}
+
+fn check_video_job(video_conversion_id: String) -> NewJobDto {
+    NewJobDto {
+        job_type: CHECK_VIDEO_JOB_TYPE.into(),
+        payload: serde_json::to_string(&CheckVideoPayload {
+            video_conversion_id,
+        })
+        .expect("check video payload must serialize"),
+        max_attempts: 3,
+        available_at: chrono::Utc::now().timestamp() + VIDEO_CHECK_DELAY_SECONDS,
+    }
+}
+
+async fn process_video_job_handler(state: &AppState, file_id: &str) -> crate::Result<()> {
+    let id = generate_prefixed_id(IdPrefix::Conversion);
+    let external_job_id = format!("dummy_{id}");
+    // The repository checks file eligibility and deduplicates retries in the same transaction.
+    state
+        .db
+        .video_conversions
+        .start(&id, file_id, &external_job_id, check_video_job(id.clone()))
+        .await
+        .context(crate::error::DbSnafu)?;
+    Ok(())
+}
+
+async fn check_video_job_handler(state: &AppState, id: &str) -> crate::Result<()> {
+    let conversions = &state.db.video_conversions;
+    let Some(conversion) = conversions.get(id).await.context(crate::error::DbSnafu)? else {
+        return Ok(());
+    };
+    if conversion.completed_at.is_some() {
+        return Ok(());
+    }
+    // Placeholder: assume the dummy conversion succeeded on the first check.
+    if conversions
+        .complete(&conversion)
+        .await
+        .context(crate::error::DbSnafu)?
+    {
+        state.file_cache.remove(&conversion.file_id);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct LoggerJobPayload {
     pub message: String,
 }
@@ -207,6 +277,20 @@ pub(super) async fn dispatch(state: &AppState, job: &JobDto) -> std::result::Res
             let payload: CreateImageVersionsPayload = serde_json::from_str(&job.payload)
                 .map_err(|_| "Invalid image job payload".to_string())?;
             create_image_versions_job_handler(state, &payload.file_id)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        PROCESS_VIDEO_JOB_TYPE => {
+            let payload: ProcessVideoPayload = serde_json::from_str(&job.payload)
+                .map_err(|_| "Invalid process video job payload".to_string())?;
+            process_video_job_handler(state, &payload.file_id)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        CHECK_VIDEO_JOB_TYPE => {
+            let payload: CheckVideoPayload = serde_json::from_str(&job.payload)
+                .map_err(|_| "Invalid check video job payload".to_string())?;
+            check_video_job_handler(state, &payload.video_conversion_id)
                 .await
                 .map_err(|error| error.to_string())
         }
@@ -245,6 +329,16 @@ mod tests {
     use super::*;
     use memo::dir::DirType;
     use memo::file::{FileStatus, FileType};
+
+    #[test]
+    fn check_video_is_delayed_and_references_the_conversion() {
+        let before = chrono::Utc::now().timestamp();
+        let job = check_video_job("con_123".into());
+        assert_eq!(job.job_type, "check_video");
+        assert!((before + 30..=chrono::Utc::now().timestamp() + 30).contains(&job.available_at));
+        let payload: CheckVideoPayload = serde_json::from_str(&job.payload).unwrap();
+        assert_eq!(payload.video_conversion_id, "con_123");
+    }
 
     #[test]
     fn upload_cleanup_payload_only_contains_the_reservation_id() {
